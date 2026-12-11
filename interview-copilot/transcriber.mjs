@@ -1,128 +1,155 @@
-// Real-time speech-to-text with the Gemini Live API (Google AI Studio key).
-// One LiveTranscriber per audio channel (interviewer / me), so speakers never get mixed up.
-import { GoogleGenAI, Modality, StartSensitivity, EndSensitivity } from "@google/genai";
+// Real-time speech-to-text with Gemini (Live API).
+// One LiveTranscriber per audio channel (interviewer / me), so voices never get mixed up.
+import { Modality } from "@google/genai";
+import { MODELS } from "./gemini.mjs";
 
-const ROTATE_MS = 8 * 60 * 1000; // Live connections are time-limited: hand over to a fresh one well before that.
-const MAX_QUEUE = 40; // ~2s of 50ms chunks buffered while (re)connecting
+const ROTATE_MS = 8 * 60 * 1000; // live connections last ~10 min: hand over to a fresh one before that
+const MAX_QUEUE = 40; // ~2s of audio buffered while (re)connecting
 
-let pickedModel = null;
-
-// Find a Live-capable model this key can use (or GEMINI_LIVE_MODEL if set).
-export async function pickLiveModel(ai) {
-  if (process.env.GEMINI_LIVE_MODEL) return process.env.GEMINI_LIVE_MODEL;
-  if (pickedModel) return pickedModel;
-  const candidates = [];
-  const pager = await ai.models.list({ config: { pageSize: 200 } });
-  for await (const m of pager) {
-    const name = (m.name || "").replace(/^models\//, "");
-    if (!(m.supportedActions || []).includes("bidiGenerateContent")) continue;
-    if (/tts|image|robotics|lyria/i.test(name)) continue;
-    candidates.push(name);
+// Session settings per model. The dedicated transcription model returns text only;
+// the general live model must be told to stay quiet.
+function configFor(model, { language, vocabulary }) {
+  const transcription = {
+    languageCodes: [language || "en-GB"],
+    ...(vocabulary?.length ? { customVocabulary: vocabulary.slice(0, 500) } : {}),
+  };
+  if (model === MODELS.transcribe) {
+    return { responseModalities: [Modality.TEXT], inputAudioTranscription: transcription };
   }
-  if (!candidates.length) throw new Error("This Gemini key has no Live API models available.");
-  const version = (n) => parseFloat((n.match(/(\d+(\.\d+)?)/) || [0, 0])[1]);
-  const score = (n) =>
-    version(n) * 10 + (/live|native-audio/.test(n) ? 5 : 0) - (/preview|exp/.test(n) ? 1 : 0);
-  candidates.sort((a, b) => score(b) - score(a));
-  pickedModel = candidates[0];
-  return pickedModel;
+  return {
+    responseModalities: [Modality.AUDIO],
+    inputAudioTranscription: {},
+    systemInstruction: "You are a silent transcription relay. Never speak or reply.",
+  };
 }
 
-const FULL_CONFIG = {
-  responseModalities: [Modality.AUDIO],
-  inputAudioTranscription: {},
-  // We only want the transcript; ask the model to stay quiet and keep any reply tiny.
-  systemInstruction: "You are a silent transcription relay. Never speak or reply. Output nothing.",
-  maxOutputTokens: 16,
-  realtimeInputConfig: {
-    automaticActivityDetection: {
-      startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
-      endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
-      prefixPaddingMs: 200,
-      silenceDurationMs: 500,
-    },
-  },
-  contextWindowCompression: { slidingWindow: {} },
-};
-// Used if a model rejects any of the optional settings above.
-const MINIMAL_CONFIG = { responseModalities: [Modality.AUDIO], inputAudioTranscription: {} };
+/** Try to open a session with each transcription model; resolve with the first that works. */
+export async function findWorkingTranscriber(ai, opts = {}) {
+  const errors = [];
+  for (const model of [MODELS.transcribe, MODELS.transcribeFallback]) {
+    try {
+      await probe(ai, model, opts);
+      return { ok: true, model };
+    } catch (err) {
+      errors.push(`${model}: ${err.message}`);
+    }
+  }
+  return { ok: false, errors };
+}
+
+function probe(ai, model, opts) {
+  return new Promise((resolve, reject) => {
+    let session;
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { session?.close(); } catch {}
+      err ? reject(err) : resolve();
+    };
+    // No refusal within a few seconds means the session is up.
+    const timer = setTimeout(() => finish(), 4000);
+    ai.live
+      .connect({
+        model,
+        config: configFor(model, opts),
+        callbacks: {
+          onmessage: (m) => m.setupComplete && finish(),
+          onerror: (e) => finish(new Error(e?.message || "connection error")),
+          onclose: (e) => finish(new Error(e?.reason || `closed (${e?.code})`)),
+        },
+      })
+      .then((s) => {
+        session = s;
+        if (settled) s.close();
+      })
+      .catch((err) => finish(err));
+  });
+}
 
 export class LiveTranscriber {
   /**
-   * @param {{ai: GoogleGenAI, model: string, onText: (t:{kind:'final'|'interim', text:string, finished:boolean})=>void, onStatus: (s:string)=>void}} opts
+   * @param {{ai, model:string, language?:string, vocabulary?:string[],
+   *          onText:(t:{kind:'final'|'interim', text:string, finished:boolean})=>void,
+   *          onStatus:(s:string, level?:'info'|'error')=>void}} opts
    */
-  constructor({ ai, model, onText, onStatus }) {
-    this.ai = ai;
-    this.model = model;
-    this.onText = onText;
-    this.onStatus = onStatus;
+  constructor(opts) {
+    Object.assign(this, opts);
     this.session = null;
     this.queue = [];
     this.closed = false;
-    this.minimal = false;
-    this.rotateTimer = null;
     this.failures = 0;
+    this.lastCumulative = "";
   }
 
-  async start() {
-    await this.#open();
+  start() {
+    return this.#open();
   }
 
   async #open() {
     if (this.closed) return;
-    let setupDone = false;
-    const config = this.minimal ? MINIMAL_CONFIG : FULL_CONFIG;
     let session;
     try {
       session = await this.ai.live.connect({
         model: this.model,
-        config,
+        config: configFor(this.model, this),
         callbacks: {
-          onmessage: (m) => {
-            if (m.setupComplete) setupDone = true;
-            const sc = m.serverContent;
-            if (sc?.inputTranscription?.text || sc?.inputTranscription?.finished) {
-              this.onText({ kind: "final", text: sc.inputTranscription.text || "", finished: !!sc.inputTranscription.finished });
-            }
-            if (sc?.interimInputTranscription?.text) {
-              this.onText({ kind: "interim", text: sc.interimInputTranscription.text, finished: false });
-            }
-            if (m.goAway) this.#rotate(); // server is about to close this connection
-          },
-          onerror: (e) => this.onStatus(`transcription error: ${e?.message || "unknown"}`),
+          onmessage: (m) => this.#onMessage(m),
+          onerror: (e) => this.onStatus(`Transcription problem: ${e?.message || "unknown"}`, "error"),
           onclose: (e) => {
             if (session !== this.session || this.closed) return; // an old, rotated-out session
             this.session = null;
-            if (!setupDone && !this.minimal) {
-              this.minimal = true; // the model refused part of the config - retry with the basics
-              this.onStatus(`retrying with basic settings (${e?.reason || "setup refused"})`);
-            } else if (e?.reason) {
-              this.onStatus(`reconnecting (${e.reason})`);
-            }
-            if (++this.failures > 5) return this.onStatus(`transcription stopped: ${e?.reason || "connection kept closing"}`);
+            if (++this.failures > 5) return this.onStatus(`Transcription stopped: ${e?.reason || "the connection kept closing"}`, "error");
+            if (e?.reason) this.onStatus(`Reconnecting (${e.reason})`);
             setTimeout(() => this.#open(), 300);
           },
         },
       });
     } catch (err) {
-      this.onStatus(`could not connect to Gemini: ${err?.message || err}`);
+      this.onStatus(`Couldn't connect to Gemini: ${err?.message || err}`, "error");
       if (++this.failures <= 5) setTimeout(() => this.#open(), 1000);
       return;
     }
     const old = this.session;
     this.session = session;
-    if (old) setTimeout(() => old.close(), 1500); // let the old one finish its last words
+    this.lastCumulative = "";
+    if (old) setTimeout(() => { try { old.close(); } catch {} }, 1500); // let it deliver its last words
     for (const chunk of this.queue.splice(0)) this.#sendNow(chunk);
     clearTimeout(this.rotateTimer);
     this.rotateTimer = setTimeout(() => this.#rotate(), ROTATE_MS);
     setTimeout(() => (this.failures = 0), 30_000);
   }
 
+  #onMessage(m) {
+    const sc = m.serverContent;
+    if (!sc) {
+      if (m.goAway) this.#rotate();
+      return;
+    }
+    const fin = sc.inputTranscription;
+    if (fin && (fin.text || fin.finished)) {
+      // Some modes send the whole transcript so far; others send new words only. Handle both.
+      const raw = fin.text || "";
+      let text = raw;
+      if (this.lastCumulative.length >= 8 && raw.startsWith(this.lastCumulative)) {
+        text = raw.slice(this.lastCumulative.length); // cumulative update: keep only the new words
+      }
+      if (raw) this.lastCumulative = raw;
+      this.onText({ kind: "final", text, finished: !!fin.finished });
+    }
+    if (sc.interimInputTranscription?.text) {
+      this.onText({ kind: "interim", text: sc.interimInputTranscription.text, finished: false });
+    }
+    if (sc.turnComplete) this.onText({ kind: "final", text: "", finished: true });
+    if (m.goAway) this.#rotate();
+  }
+
   #rotating = false;
   async #rotate() {
     if (this.#rotating || this.closed) return;
     this.#rotating = true;
-    await this.#open(); // opens the new one first, then retires the old one
+    await this.#open(); // opens the new connection first, then retires the old one
     this.#rotating = false;
   }
 

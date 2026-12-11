@@ -1,8 +1,8 @@
 {
   "name": "interview-copilot",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "Live interview prompter: listens to questions and shows tailored bullet-point talking points in real time.",
+  "description": "Live interview copilot on the Gemini free tier: firm research, CV memory and real-time talking points.",
   "type": "module",
   "scripts": {
     "start": "node server.mjs"
@@ -11,7 +11,6 @@
     "node": ">=18"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.20.0",
     "@google/genai": "^3.9.0",
     "ws": "^8.23.2"
   }

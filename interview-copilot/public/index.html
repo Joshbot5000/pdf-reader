@@ -1,101 +1,31 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en-GB">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Interview Copilot</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232b4acb'/%3E%3Cpath d='M16 8a4 4 0 0 1 4 4v4a4 4 0 0 1-8 0v-4a4 4 0 0 1 4-4zm-7 8h2a5 5 0 0 0 10 0h2a7 7 0 0 1-6 6.9V25h-2v-2.1A7 7 0 0 1 9 16z' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="app.css">
 </head>
 <body>
-  <header>
-    <h1>Interview Copilot</h1>
-    <nav>
-      <button class="tab active" data-tab="prep">1 · Prep</button>
-      <button class="tab" data-tab="live">2 · Live</button>
-    </nav>
-    <span id="profileLabel" class="muted"></span>
-  </header>
-
-  <!-- PREP ----------------------------------------------------------- -->
-  <main id="prep" class="panel active">
-    <section class="card">
-      <div class="row"><h2>Settings · API keys</h2><span class="muted">Stored only on this computer (data/config.json).</span></div>
-      <div class="grid2">
-        <label>Claude API key <span id="claudeKeyState"></span><input id="anthropicKey" type="password" placeholder="sk-ant-… (leave blank to keep current)"></label>
-        <label>Google Gemini API key (for call transcription) <span id="geminiKeyState"></span><input id="geminiKey" type="password" placeholder="AIza… (same key as your other app works)"></label>
+  <div class="app" id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>
+        Interview Copilot
       </div>
-      <button id="saveKeys">Save keys</button>
-      <button id="testGemini">Test Gemini</button>
-      <span id="keyStatus" class="muted"></span>
-    </section>
+      <nav class="nav">
+        <a href="#/interviews" data-nav="interviews"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>Interviews</a>
+        <a href="#/profile" data-nav="profile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>My profile</a>
+        <a href="#/settings" data-nav="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</a>
+      </nav>
+      <div class="sidebar-foot"><span class="dot" id="connDot"></span><span id="connText">Not connected</span></div>
+    </aside>
+    <main class="main" id="main"></main>
+  </div>
 
-    <section class="card">
-      <h2>Build your briefing</h2>
-      <p class="muted">Do this before the interview. Claude researches the firm on the web and turns your CV into a story bank. It takes 1–3 minutes.</p>
-      <div class="grid2">
-        <label>Firm<input id="firm" placeholder="e.g. Slaughter and May"></label>
-        <label>Role<input id="role" placeholder="e.g. Training Contract 2029"></label>
-      </div>
-      <label>Job description / advert (paste)<textarea id="jd" rows="4"></textarea></label>
-      <div class="grid2">
-        <label>CV (PDF, .txt or .md)<input id="cvFile" type="file" accept=".pdf,.txt,.md"></label>
-        <label>…or paste CV text<textarea id="cvText" rows="3"></textarea></label>
-      </div>
-      <label>Anything else about you (motivations, achievements, why law, why this firm)
-        <textarea id="notes" rows="4"></textarea></label>
-      <button id="prepBtn" class="primary">Research firm &amp; build briefing</button>
-      <span id="prepStatus" class="muted"></span>
-    </section>
-
-    <section class="card">
-      <div class="row">
-        <h2>Briefing</h2>
-        <span class="muted">Edit freely: the live prompter uses exactly this text.</span>
-        <button id="saveBriefing">Save edits</button>
-      </div>
-      <textarea id="briefing" rows="24" spellcheck="false" placeholder="Your briefing will appear here."></textarea>
-    </section>
-  </main>
-
-  <!-- LIVE ----------------------------------------------------------- -->
-  <main id="live" class="panel">
-    <section class="controls">
-      <button id="listenBtn" class="primary big">● Start listening</button>
-      <label class="inline">Audio
-        <select id="source">
-          <option value="call">Call audio + my mic (Gemini, works with headphones)</option>
-          <option value="mic">Mic only (Chrome, free)</option>
-        </select>
-      </label>
-      <label class="inline">Model
-        <select id="model">
-          <option value="opus">Opus 5.5 (best tailoring)</option>
-          <option value="opus-fast">Opus 5.5 fast mode (quicker, 2× price)</option>
-          <option value="haiku">Haiku 5.5 (fastest, cheapest)</option>
-        </select>
-      </label>
-      <label class="inline"><input type="checkbox" id="auto" checked> Auto-detect questions</label>
-      <label class="inline"><input type="checkbox" id="research" checked> Live web research</label>
-      <span id="latency" class="pill">–</span>
-      <span class="muted keys"><kbd>Space</kbd> answer now · <kbd>Esc</kbd> clear</span>
-    </section>
-
-    <section id="suggestions" aria-live="polite">
-      <div class="placeholder">Talking points will appear here as soon as a question is asked.</div>
-    </section>
-
-    <section class="card transcriptCard">
-      <div class="row">
-        <h2>Transcript</h2>
-        <span id="micState" class="muted">mic off</span>
-      </div>
-      <div id="transcript"></div>
-      <form id="askForm">
-        <input id="askInput" placeholder="Or type a question and press Enter (great for practice)">
-      </form>
-    </section>
-  </main>
-
-  <script src="app.js"></script>
+  <dialog id="modal"></dialog>
+  <div class="toasts" id="toasts"></div>
+  <script src="app.js" type="module"></script>
 </body>
 </html>
