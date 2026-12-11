@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Interview Copilot</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Interview Copilot</h1>
+    <nav>
+      <button class="tab active" data-tab="prep">1 · Prep</button>
+      <button class="tab" data-tab="live">2 · Live</button>
+    </nav>
+    <span id="profileLabel" class="muted"></span>
+  </header>
+
+  <!-- PREP ----------------------------------------------------------- -->
+  <main id="prep" class="panel active">
+    <section class="card">
+      <h2>Build your briefing</h2>
+      <p class="muted">Do this before the interview. Claude researches the firm on the web and turns your CV into a story bank. It takes 1–3 minutes.</p>
+      <div class="grid2">
+        <label>Firm<input id="firm" placeholder="e.g. Slaughter and May"></label>
+        <label>Role<input id="role" placeholder="e.g. Training Contract 2029"></label>
+      </div>
+      <label>Job description / advert (paste)<textarea id="jd" rows="4"></textarea></label>
+      <div class="grid2">
+        <label>CV (PDF, .txt or .md)<input id="cvFile" type="file" accept=".pdf,.txt,.md"></label>
+        <label>…or paste CV text<textarea id="cvText" rows="3"></textarea></label>
+      </div>
+      <label>Anything else about you (motivations, achievements, why law, why this firm)
+        <textarea id="notes" rows="4"></textarea></label>
+      <button id="prepBtn" class="primary">Research firm &amp; build briefing</button>
+      <span id="prepStatus" class="muted"></span>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <h2>Briefing</h2>
+        <span class="muted">Edit freely: the live prompter uses exactly this text.</span>
+        <button id="saveBriefing">Save edits</button>
+      </div>
+      <textarea id="briefing" rows="24" spellcheck="false" placeholder="Your briefing will appear here."></textarea>
+    </section>
+  </main>
+
+  <!-- LIVE ----------------------------------------------------------- -->
+  <main id="live" class="panel">
+    <section class="controls">
+      <button id="listenBtn" class="primary big">● Start listening</button>
+      <label class="inline">Model
+        <select id="model">
+          <option value="opus">Opus 5.5 (best tailoring)</option>
+          <option value="opus-fast">Opus 5.5 fast mode (quicker, 2× price)</option>
+          <option value="haiku">Haiku 5.5 (fastest, cheapest)</option>
+        </select>
+      </label>
+      <label class="inline"><input type="checkbox" id="auto" checked> Auto-detect questions</label>
+      <span id="latency" class="pill">–</span>
+      <span class="muted keys"><kbd>Space</kbd> answer now · <kbd>Esc</kbd> clear</span>
+    </section>
+
+    <section id="suggestions" aria-live="polite">
+      <div class="placeholder">Talking points will appear here as soon as a question is asked.</div>
+    </section>
+
+    <section class="card transcriptCard">
+      <div class="row">
+        <h2>Transcript</h2>
+        <span id="micState" class="muted">mic off</span>
+      </div>
+      <div id="transcript"><span id="finalText"></span><span id="interim"></span></div>
+      <form id="askForm">
+        <input id="askInput" placeholder="Or type a question and press Enter (great for practice)">
+      </form>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
