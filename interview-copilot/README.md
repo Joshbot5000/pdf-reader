@@ -12,7 +12,13 @@ Listens to interview questions and shows **concise, tailored bullet points** (fr
 
 What keeps it fast: the bullets never wait for the web, your briefing is prompt-cached (and pre-warmed when you press Start), the transcription engine signals the instant the interviewer stops talking, and output is short and streamed.
 
-## Setup (once)
+## Quick start on a Mac
+
+1. Install **Node.js** (LTS) from https://nodejs.org, plus Google Chrome.
+2. Double-click **`Start Interview Copilot.command`** in this folder. The first time, macOS may block it: right-click the file, choose **Open**, then **Open**. The app installs what it needs and opens in Chrome.
+3. Keep the Terminal window open while you use it. Close the window to stop the app.
+
+## Setup by hand (once)
 
 You need [Node.js 18+](https://nodejs.org) and Google Chrome.
 
