@@ -19,6 +19,17 @@
   <!-- PREP ----------------------------------------------------------- -->
   <main id="prep" class="panel active">
     <section class="card">
+      <div class="row"><h2>Settings · API keys</h2><span class="muted">Stored only on this computer (data/config.json).</span></div>
+      <div class="grid2">
+        <label>Claude API key <span id="claudeKeyState"></span><input id="anthropicKey" type="password" placeholder="sk-ant-… (leave blank to keep current)"></label>
+        <label>Google Gemini API key (for call transcription) <span id="geminiKeyState"></span><input id="geminiKey" type="password" placeholder="AIza… (same key as your other app works)"></label>
+      </div>
+      <button id="saveKeys">Save keys</button>
+      <button id="testGemini">Test Gemini</button>
+      <span id="keyStatus" class="muted"></span>
+    </section>
+
+    <section class="card">
       <h2>Build your briefing</h2>
       <p class="muted">Do this before the interview. Claude researches the firm on the web and turns your CV into a story bank. It takes 1–3 minutes.</p>
       <div class="grid2">
@@ -50,6 +61,12 @@
   <main id="live" class="panel">
     <section class="controls">
       <button id="listenBtn" class="primary big">● Start listening</button>
+      <label class="inline">Audio
+        <select id="source">
+          <option value="call">Call audio + my mic (Gemini, works with headphones)</option>
+          <option value="mic">Mic only (Chrome, free)</option>
+        </select>
+      </label>
       <label class="inline">Model
         <select id="model">
           <option value="opus">Opus 5.5 (best tailoring)</option>
@@ -58,6 +75,7 @@
         </select>
       </label>
       <label class="inline"><input type="checkbox" id="auto" checked> Auto-detect questions</label>
+      <label class="inline"><input type="checkbox" id="research" checked> Live web research</label>
       <span id="latency" class="pill">–</span>
       <span class="muted keys"><kbd>Space</kbd> answer now · <kbd>Esc</kbd> clear</span>
     </section>
@@ -71,7 +89,7 @@
         <h2>Transcript</h2>
         <span id="micState" class="muted">mic off</span>
       </div>
-      <div id="transcript"><span id="finalText"></span><span id="interim"></span></div>
+      <div id="transcript"></div>
       <form id="askForm">
         <input id="askInput" placeholder="Or type a question and press Enter (great for practice)">
       </form>

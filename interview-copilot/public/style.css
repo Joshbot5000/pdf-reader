@@ -49,3 +49,10 @@ kbd { background: #2a2f35; border-radius: 4px; padding: 1px 5px; font-size: 12px
 .transcriptCard #transcript { max-height: 140px; overflow-y: auto; font-size: 14px; line-height: 1.5; color: #c9ced4; }
 #interim { color: var(--muted); font-style: italic; }
 #askForm input { width: 100%; padding: 9px; margin-top: 10px; }
+
+.sugg .research { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 0.78em; color: #cfd8e3; white-space: pre-wrap; }
+.sugg .research .rhead { color: var(--warn); font-weight: 600; }
+.sugg .research .rsrc { color: var(--muted); font-size: 0.85em; }
+#transcript .who-interviewer { color: var(--warn); font-weight: 600; }
+#transcript .who-me { color: var(--accent); font-weight: 600; }
+#transcript .line { margin: 2px 0; }

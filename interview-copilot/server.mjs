@@ -1,20 +1,56 @@
 // Interview Copilot - local server.
-// Serves the web UI and talks to the Claude API so your key never reaches the browser.
+// Serves the web UI, relays call audio to Gemini for transcription, and talks to Claude
+// for suggestions and live web research. Your keys never reach the browser.
 //   npm install && npm start   ->   open http://localhost:3939 in Chrome
 import http from "node:http";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
+import { GoogleGenAI } from "@google/genai";
+import { WebSocketServer } from "ws";
+import { LiveTranscriber, pickLiveModel } from "./transcriber.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(here, "public");
 const DATA_DIR = path.join(here, "data");
 const BRIEFING_FILE = path.join(DATA_DIR, "briefing.md");
 const PROFILE_FILE = path.join(DATA_DIR, "profile.json");
+const CONFIG_FILE = path.join(DATA_DIR, "config.json");
 const PORT = Number(process.env.PORT || 3939);
+const ALLOWED_ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`]);
 
-const client = new Anthropic(); // ANTHROPIC_API_KEY or an `ant auth login` profile
+// ---------------------------------------------------------------------------
+// Keys: environment variables win; otherwise whatever was saved in the app.
+// ---------------------------------------------------------------------------
+let config = {};
+try {
+  config = JSON.parse(await fs.readFile(CONFIG_FILE, "utf8"));
+} catch {}
+
+let claudeClient = null;
+let claudeKeyUsed;
+function claude() {
+  const key = process.env.ANTHROPIC_API_KEY || config.anthropicKey || undefined;
+  if (!claudeClient || key !== claudeKeyUsed) {
+    claudeClient = new Anthropic(key ? { apiKey: key } : {}); // no key: falls back to an `ant auth login` profile
+    claudeKeyUsed = key;
+  }
+  return claudeClient;
+}
+
+let geminiClient = null;
+let geminiKeyUsed;
+function gemini() {
+  const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || config.geminiKey;
+  if (!key) return null;
+  if (!geminiClient || key !== geminiKeyUsed) {
+    const baseUrl = process.env.GEMINI_BASE_URL; // optional override (testing / proxies)
+    geminiClient = new GoogleGenAI({ apiKey: key, ...(baseUrl ? { httpOptions: { baseUrl } } : {}) });
+    geminiKeyUsed = key;
+  }
+  return geminiClient;
+}
 
 // ---------------------------------------------------------------------------
 // Live answer models. Latency matters more than anything else here.
@@ -28,23 +64,34 @@ const LIVE_MODELS = {
   haiku: { model: "claude-haiku-5-5", effort: "low", thinkingOff: true },
 };
 
-const LIVE_INSTRUCTIONS = `You are a silent interview prompter. The candidate is in a live interview and glances at your output for a second or two while talking. You see a rolling speech-to-text transcript (both voices mixed, no speaker labels, may contain recognition errors).
+const LIVE_INSTRUCTIONS = `You are a silent interview prompter. The candidate is in a live interview and glances at your output for a second or two while talking. You see a rolling speech-to-text transcript (it may contain recognition errors). Lines starting "Interviewer:" and "Me:" are labelled by audio source; unlabelled text is both voices mixed.
 
 Your job: find the interviewer's most recent question and give the candidate talking points to answer it, tailored to THEIR real experience and THIS firm.
 
 OUTPUT FORMAT (strict):
-Line 1: the question type in square brackets, then a 3-6 word restatement of the question. Types: [Motivation] [Competency] [Commercial] [Legal/Technical] [Situational] [About you] [Curveball] [Follow-up]
+Line 1: SEARCH: <short web search query> if a strong answer needs current or specific facts that are NOT in the briefing (e.g. the interviewer names a deal, case, client, competitor, news story, statistic, regulation or market event you lack details on); otherwise SEARCH: none
+Line 2: the question type in square brackets, then a 3-6 word restatement of the question. Types: [Motivation] [Competency] [Commercial] [Legal/Technical] [Situational] [About you] [Curveball] [Follow-up]
 Then 3-5 bullets, each starting with "• ", each at most 12 words. Fragments, not sentences. No filler.
   • first bullet = the angle / one-line answer
   • middle bullets = a specific example from the candidate's background (name the job/role, the action, the number/result) and a specific firm fact to link to (a deal, client, value, practice area, news item)
   • last bullet = how to close or tie back to the role
 Use STAR for competency questions (Situation/Task -> Action -> Result) compressed into the bullets.
+Even when you request a search, still give the best bullets you can right away from what you know.
 
 RULES:
 - Only use facts from the candidate profile and briefing below. Never invent experience, numbers or firm facts. If nothing fits, suggest the closest real example and say "(adapt)".
-- If the latest speech is the candidate talking, small talk, or not a question, output exactly: —
+- Only answer questions asked by the interviewer, never the candidate's own words.
+- If the latest speech is the candidate talking, small talk, or not a question, output exactly two lines: SEARCH: none, then —
 - If it is a follow-up/probe on the previous answer, give 2-3 bullets that go deeper.
-- No preamble, no headings beyond line 1, no markdown other than the bullets.`;
+- No preamble, no headings beyond line 2, no markdown other than the bullets.`;
+
+const RESEARCH_INSTRUCTIONS = (query, question) => `RESEARCH MODE: ignore the live output format above.
+The interviewer's question: "${question || "(see transcript)"}"
+Search the web for: ${query}
+Use at most 2 searches. Write nothing before searching. Then output ONLY:
+2-4 bullets starting "• ", each at most 16 words: verified facts with dates, names and numbers.
+A final bullet "• Use it: ..." saying in at most 14 words how to weave this into the answer for this firm.
+If the results don't answer it, output one bullet saying so. Never guess.`;
 
 let briefingCache = null;
 async function loadBriefing() {
@@ -115,12 +162,14 @@ function startNdjson(res) {
     "cache-control": "no-cache",
     "x-accel-buffering": "no",
   });
-  return (obj) => res.write(JSON.stringify(obj) + "\n");
+  return (obj) => {
+    if (!res.writableEnded) res.write(JSON.stringify(obj) + "\n");
+  };
 }
 
 function describeError(err) {
   if (err instanceof Anthropic.AuthenticationError || /authentication method/i.test(err?.message || ""))
-    return "Not signed in to the Claude API. Run `ant auth login` or set ANTHROPIC_API_KEY, then restart.";
+    return "No working Claude API key. Add one under Prep → Settings, or run `ant auth login`, then retry.";
   if (err instanceof Anthropic.RateLimitError) return "Rate limited by the API - wait a moment and retry.";
   if (err instanceof Anthropic.APIError) return `API error ${err.status}: ${err.message}`;
   return err?.message || String(err);
@@ -215,7 +264,7 @@ Do not invent anything. If something could not be verified, leave it out or mark
     let finalText = "";
     let container;
     for (let i = 0; i < 6; i++) {
-      const stream = client.beta.messages.stream({ ...params, messages, ...(container ? { container } : {}) });
+      const stream = claude().beta.messages.stream({ ...params, messages, ...(container ? { container } : {}) });
       for await (const event of stream) {
         if (event.type === "content_block_start") {
           const b = event.content_block;
@@ -266,13 +315,46 @@ async function handleSaveBriefing(req, res) {
   sendJson(res, 200, { ok: true });
 }
 
+// Which keys are set (never returns the keys themselves).
+function keyStatus() {
+  return {
+    claude: !!(process.env.ANTHROPIC_API_KEY || config.anthropicKey),
+    gemini: !!(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || config.geminiKey),
+  };
+}
+
+async function handleGetConfig(_req, res) {
+  sendJson(res, 200, keyStatus());
+}
+
+async function handleSaveConfig(req, res) {
+  const { anthropicKey, geminiKey } = await readJson(req);
+  if (typeof anthropicKey === "string") config.anthropicKey = anthropicKey.trim() || undefined;
+  if (typeof geminiKey === "string") config.geminiKey = geminiKey.trim() || undefined;
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  await fs.writeFile(CONFIG_FILE, JSON.stringify(config, null, 2), { mode: 0o600 });
+  sendJson(res, 200, keyStatus());
+}
+
+// Check the Gemini key works and which Live model it will use.
+async function handleTestGemini(_req, res) {
+  const ai = gemini();
+  if (!ai) return sendJson(res, 200, { ok: false, message: "No Gemini key saved." });
+  try {
+    const model = await pickLiveModel(ai);
+    sendJson(res, 200, { ok: true, model, message: `Works. Transcribing with ${model}.` });
+  } catch (err) {
+    sendJson(res, 200, { ok: false, message: err?.message || String(err) });
+  }
+}
+
 // Pre-warm the prompt cache so the first live question is as fast as later ones.
 async function handleWarm(req, res) {
   const { model = "opus" } = await readJson(req);
   const briefing = await loadBriefing();
   try {
     const params = liveParams(model, briefing);
-    const r = await client.beta.messages.create({
+    const r = await claude().beta.messages.create({
       ...params,
       max_tokens: 0,
       messages: [{ role: "user", content: buildLiveUser({ transcript: "" }) }],
@@ -283,29 +365,101 @@ async function handleWarm(req, res) {
   }
 }
 
-// Live suggestion: stream bullets back as fast as possible.
+// Live web research for a question that needs facts the briefing doesn't have.
+async function runResearch({ query, question, transcript, model, briefing, emit, signal }) {
+  emit({ type: "research_start", query });
+  const params = {
+    ...liveParams(model, briefing),
+    max_tokens: 1200,
+    tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 2 }],
+  };
+  const messages = [
+    {
+      role: "user",
+      content: `${buildLiveUser({ transcript, question })}\n\n${RESEARCH_INSTRUCTIONS(query, question)}`,
+    },
+  ];
+  try {
+    const sources = [];
+    for (let i = 0; i < 2; i++) {
+      const stream = claude().beta.messages.stream({ ...params, messages }, { signal });
+      for await (const event of stream) {
+        if (event.type === "content_block_start" && event.content_block.type === "server_tool_use") {
+          emit({ type: "research_reset" }); // drop any text written before the search
+          emit({ type: "research_status", text: "searching the web…" });
+        } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+          emit({ type: "research_text", text: event.delta.text });
+        }
+      }
+      const msg = await stream.finalMessage();
+      for (const b of msg.content) {
+        if (b.type === "web_search_tool_result" && Array.isArray(b.content)) {
+          for (const r of b.content) if (r.url) sources.push(r.url);
+        }
+      }
+      if (msg.stop_reason !== "pause_turn") break;
+      messages.push({ role: "assistant", content: msg.content });
+    }
+    const domains = [...new Set(sources.map((u) => new URL(u).hostname.replace(/^www\./, "")))].slice(0, 3);
+    emit({ type: "research_done", sources: domains });
+  } catch (err) {
+    if (!signal.aborted) emit({ type: "research_error", error: describeError(err) });
+  }
+}
+
+// Live suggestion: stream bullets back as fast as possible; research in parallel if needed.
 async function handleSuggest(req, res) {
-  const { transcript = "", question = "", model = "opus" } = await readJson(req);
+  const { transcript = "", question = "", model = "opus", research = true } = await readJson(req);
   const emit = startNdjson(res);
   const briefing = await loadBriefing();
   const t0 = Date.now();
-  let first = true;
-  const stream = client.beta.messages.stream({
-    ...liveParams(model, briefing),
-    messages: [{ role: "user", content: buildLiveUser({ transcript, question }) }],
-  });
+  const abort = new AbortController();
   req.on("close", () => {
-    if (!res.writableFinished) stream.abort();
+    if (!res.writableFinished) abort.abort();
   });
+
+  let first = true;
+  const forward = (text) => {
+    if (!text) return;
+    if (first) {
+      emit({ type: "first", ms: Date.now() - t0 });
+      first = false;
+    }
+    emit({ type: "text", text });
+  };
+
+  // The model's first line is "SEARCH: <query|none>". Hold text back until we've seen it.
+  let head = "";
+  let headDone = false;
+  let researchJob = null;
+  const isHeaderPrefix = (s) => {
+    const u = s.toUpperCase();
+    return "SEARCH:".startsWith(u.slice(0, 7)) || u.startsWith("SEARCH:");
+  };
+  const onText = (t) => {
+    if (headDone) return forward(t);
+    head += t;
+    if (!isHeaderPrefix(head)) {
+      headDone = true;
+      return forward(head);
+    }
+    const nl = head.indexOf("\n");
+    if (nl < 0) return;
+    headDone = true;
+    const query = head.slice(0, nl).replace(/^SEARCH:\s*/i, "").trim();
+    if (research && query && !/^none\.?$/i.test(query)) {
+      researchJob = runResearch({ query, question, transcript, model, briefing, emit, signal: abort.signal });
+    }
+    forward(head.slice(nl + 1).replace(/^\s*\n/, ""));
+  };
+
   try {
+    const stream = claude().beta.messages.stream(
+      { ...liveParams(model, briefing), messages: [{ role: "user", content: buildLiveUser({ transcript, question }) }] },
+      { signal: abort.signal }
+    );
     for await (const event of stream) {
-      if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-        if (first) {
-          emit({ type: "first", ms: Date.now() - t0 });
-          first = false;
-        }
-        emit({ type: "text", text: event.delta.text });
-      }
+      if (event.type === "content_block_delta" && event.delta.type === "text_delta") onText(event.delta.text);
     }
     const msg = await stream.finalMessage();
     emit({
@@ -315,20 +469,79 @@ async function handleSuggest(req, res) {
       cacheRead: msg.usage?.cache_read_input_tokens || 0,
       refused: msg.stop_reason === "refusal",
     });
+    if (researchJob) await researchJob;
   } catch (err) {
-    if (!stream.aborted) emit({ type: "error", error: describeError(err) });
+    if (!abort.signal.aborted) emit({ type: "error", error: describeError(err) });
   }
   res.end();
 }
 
+// ---------------------------------------------------------------------------
+// Audio relay: browser -> (WebSocket) -> here -> Gemini Live -> transcript back.
+// Binary frames: first byte is the channel (0 = interviewer / call audio, 1 = me / mic),
+// the rest is 16 kHz mono 16-bit PCM.
+// ---------------------------------------------------------------------------
+const CHANNELS = ["interviewer", "me"];
+
+function handleAudioSocket(ws) {
+  const send = (obj) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(obj));
+  const ai = gemini();
+  if (!ai) {
+    send({ type: "status", text: "No Gemini key: add one under Prep → Settings." });
+    return ws.close();
+  }
+  const transcribers = new Map();
+  let modelPromise = pickLiveModel(ai).then(
+    (m) => (send({ type: "status", text: `transcribing with ${m}` }), m),
+    (err) => (send({ type: "status", text: `Gemini error: ${err.message}` }), null)
+  );
+
+  async function transcriberFor(ch) {
+    if (transcribers.has(ch)) return transcribers.get(ch);
+    const p = (async () => {
+      const model = await modelPromise;
+      if (!model) return null;
+      const t = new LiveTranscriber({
+        ai,
+        model,
+        onText: (e) => send({ type: "transcript", ch: CHANNELS[ch], ...e }),
+        onStatus: (s) => send({ type: "status", text: `${CHANNELS[ch]}: ${s}` }),
+      });
+      await t.start();
+      return t;
+    })();
+    transcribers.set(ch, p);
+    return p;
+  }
+
+  ws.on("message", async (data, isBinary) => {
+    if (!isBinary) return;
+    const buf = Buffer.from(data);
+    const ch = buf[0];
+    if (ch > 1) return;
+    const t = await transcriberFor(ch);
+    t?.send(buf.subarray(1));
+  });
+  ws.on("close", async () => {
+    for (const p of transcribers.values()) (await p)?.close();
+  });
+}
+
+// ---------------------------------------------------------------------------
 const server = http.createServer(async (req, res) => {
   try {
     const { pathname } = new URL(req.url, "http://x");
+    // Block other websites from using this local server (and your API credit).
+    if (req.method !== "GET" && req.headers.origin && !ALLOWED_ORIGINS.has(req.headers.origin))
+      return sendJson(res, 403, { error: "forbidden origin" });
     if (req.method === "POST" && pathname === "/api/prep") return await handlePrep(req, res);
     if (req.method === "POST" && pathname === "/api/suggest") return await handleSuggest(req, res);
     if (req.method === "POST" && pathname === "/api/warm") return await handleWarm(req, res);
     if (req.method === "GET" && pathname === "/api/briefing") return await handleGetBriefing(req, res);
     if (req.method === "PUT" && pathname === "/api/briefing") return await handleSaveBriefing(req, res);
+    if (req.method === "GET" && pathname === "/api/config") return await handleGetConfig(req, res);
+    if (req.method === "PUT" && pathname === "/api/config") return await handleSaveConfig(req, res);
+    if (req.method === "POST" && pathname === "/api/test-gemini") return await handleTestGemini(req, res);
     if (req.method === "GET") return await serveStatic(req, res);
     sendJson(res, 404, { error: "not found" });
   } catch (err) {
@@ -336,6 +549,13 @@ const server = http.createServer(async (req, res) => {
     else res.end();
   }
 });
+
+const wss = new WebSocketServer({
+  server,
+  path: "/audio",
+  verifyClient: ({ origin }) => ALLOWED_ORIGINS.has(origin),
+});
+wss.on("connection", handleAudioSocket);
 
 // Listen on localhost only: this is a personal tool.
 server.listen(PORT, "127.0.0.1", () => {
